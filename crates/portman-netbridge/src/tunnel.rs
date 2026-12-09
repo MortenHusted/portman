@@ -180,8 +180,7 @@ impl Peer {
             persistent_keepalive,
             0,    // single-peer tunnel; index 0 is fine
             None, // use boringtun's default rate limiter
-        )
-        .expect("Tunn::new only errors on bad keys, which Keypair disallows");
+        );
         Self { inner }
     }
 

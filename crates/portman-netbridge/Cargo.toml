@@ -27,7 +27,7 @@ futures-util.workspace = true
 # Phase B.0: userspace WireGuard (Cloudflare, pure Rust).
 # Re-exports x25519-dalek for keygen. 40k LOC — large compile hit, paid
 # once.
-boringtun = "0.6"
+boringtun = "0.7.1"
 # Phase B.0: random-key generation for WireGuard static keypairs.
 rand = "0.8"
 # Phase B.1: allocate a `utun` device on macOS and shuttle packets
