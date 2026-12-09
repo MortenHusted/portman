@@ -44,7 +44,7 @@
 # ask the next server when the first one refuses a query that carries EDNS
 # options, such as a DNS cookie. Such a query then got portman's REFUSED
 # for a name that portman does not hold, and not the VM resolver's answer.
-FROM alpine:3.22
+FROM alpine:3.25
 
 LABEL dev.portman.dns-forwarder="1"
 
@@ -55,7 +55,7 @@ LABEL dev.portman.dns-forwarder="1"
 # forwarder only for `dev.portman.dns-forwarder=1`, so a higher value there
 # would take the forwarder from a user who built this image and still runs
 # that daemon.
-LABEL dev.portman.setup-image-revision="2"
+LABEL dev.portman.setup-image-revision="3"
 
 RUN apk add --no-cache \
     wireguard-tools \
