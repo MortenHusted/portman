@@ -70,6 +70,7 @@ impl Default for InfisicalClient {
     fn default() -> Self {
         Self {
             http: reqwest::Client::builder()
+                .tls_backend_preconfigured(crate::egress_client::webpki_config().as_ref().clone())
                 .timeout(HTTP_TIMEOUT)
                 .build()
                 .expect("building reqwest client"),

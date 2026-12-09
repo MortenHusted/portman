@@ -114,12 +114,13 @@ pub(crate) async fn connect(
         )
     })?;
     let config = match roots {
-        Roots::System => Arc::clone(system_config()),
+        Roots::System => Arc::clone(webpki_config()),
         #[cfg(test)]
         Roots::CustomPem(pem) => {
+            use rustls::pki_types::{pem::PemObject, CertificateDer};
+
             let mut store = system_roots();
-            let mut pem_bytes = std::io::Cursor::new(pem);
-            let certs: Vec<_> = rustls_pemfile::certs(&mut pem_bytes)
+            let certs: Vec<_> = CertificateDer::pem_slice_iter(pem)
                 .collect::<Result<_, _>>()
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
             if store.add_parsable_certificates(certs).0 == 0 {
@@ -141,7 +142,7 @@ pub(crate) async fn connect(
 /// the workspace MSRV (1.78).
 static SYSTEM_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 
-fn system_config() -> &'static Arc<ClientConfig> {
+pub(crate) fn webpki_config() -> &'static Arc<ClientConfig> {
     SYSTEM_CONFIG.get_or_init(|| Arc::new(build_client_config(system_roots())))
 }
 
