@@ -1466,13 +1466,72 @@ mod tests {
     // purpose (it signs nothing real), hence the gitleaks allow.
     const TEST_KEY_PEM: &str = "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIMEn2ioqeQH6W6uk6RUs3JJ2t8ScaVkFkvRh8euRycRsoAoGCCqGSM49\nAwEHoUQDQgAE9Yhljb+Ne5ihd9C0vcj38kstzPVS8lwL8bxZj1l3cnwusad2AywK\nNZkHaoeV6J5S+5VdBhqwb9b0QKl7hCP+kQ==\n-----END EC PRIVATE KEY-----\n"; // gitleaks:allow
 
+    #[tokio::test]
+    async fn inbound_https_negotiates_hybrid_tls_with_the_registered_sni_certificate() {
+        use rustls::pki_types::{pem::PemObject, CertificateDer};
+        use tokio_rustls::TlsConnector;
+
+        let files = tempfile::tempdir().unwrap();
+        std::fs::write(files.path().join("upstream.test.pem"), TEST_CERT_PEM).unwrap();
+        std::fs::write(files.path().join("upstream.test.key"), TEST_KEY_PEM).unwrap();
+        let tls_store =
+            Arc::new(portman_core::TlsStore::load(files.path().join("tls.json")).unwrap());
+        tls_store
+            .set_mode("test".into(), portman_core::TlsMode::Mkcert)
+            .unwrap();
+        let (backend, request) =
+            upstream_once(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+        let registry = Registry::new();
+        registry.upsert(entry("upstream.test", backend.to_string(), Mode::Http));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(crate::tls_proxy::serve(
+            listener,
+            registry,
+            crate::certs::CertManager::new(files.path().into(), None),
+            tls_store,
+            Arc::default(),
+        ));
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_slice(TEST_CERT_PEM.as_bytes()).unwrap())
+            .unwrap();
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let mut stream = TlsConnector::from(Arc::new(config))
+            .connect(
+                "upstream.test".try_into().unwrap(),
+                TcpStream::connect(addr).await.unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let group = stream.get_ref().1.negotiated_key_exchange_group().unwrap();
+        assert_eq!(group.name(), rustls::NamedGroup::X25519MLKEM768);
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: upstream.test\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 200 OK"));
+        assert!(request.await.unwrap().starts_with(b"GET / HTTP/1.1"));
+        server.abort();
+    }
+
     /// A TLS-terminating fake upstream: accepts one connection, performs the
     /// handshake with the self-signed cert, captures the request head, and
     /// answers with `response` — same capture contract as [`upstream_once`],
     /// so the assertions below see the bytes AFTER decryption.
     async fn tls_upstream_once(
         response: &'static [u8],
-    ) -> (SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
+        classical_only: bool,
+    ) -> (
+        SocketAddr,
+        tokio::task::JoinHandle<(Vec<u8>, rustls::NamedGroup)>,
+    ) {
         use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -1480,7 +1539,15 @@ mod tests {
         let certs: Vec<_> = CertificateDer::pem_slice_iter(TEST_CERT_PEM.as_bytes())
             .collect::<Result<_, _>>()
             .unwrap();
-        let mut config = rustls::ServerConfig::builder()
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        if classical_only {
+            provider
+                .kx_groups
+                .retain(|group| group.name() == rustls::NamedGroup::X25519);
+        }
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .expect("test cert/key pair valid");
@@ -1505,7 +1572,8 @@ mod tests {
                 }
             }
             tls.write_all(response).await.unwrap();
-            buf
+            let group = tls.get_ref().1.negotiated_key_exchange_group().unwrap();
+            (buf, group.name())
         });
         (addr, handle)
     }
@@ -1516,8 +1584,17 @@ mod tests {
     /// toy into something you'd point at a real API.
     #[tokio::test]
     async fn egress_route_originates_tls_so_the_credential_reaches_https_upstreams() {
+        assert_egress_tls_group(false, rustls::NamedGroup::X25519MLKEM768).await;
+    }
+
+    #[tokio::test]
+    async fn egress_tls_interoperates_with_a_classical_upstream() {
+        assert_egress_tls_group(true, rustls::NamedGroup::X25519).await;
+    }
+
+    async fn assert_egress_tls_group(classical_only: bool, expected: rustls::NamedGroup) {
         let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
-        let (upstream_addr, upstream) = tls_upstream_once(response).await;
+        let (upstream_addr, upstream) = tls_upstream_once(response, classical_only).await;
         let registry = Registry::new();
         let mut entry = egress_entry("github.api.test", upstream_addr.to_string());
         let spec = entry.egress.as_mut().unwrap();
@@ -1548,7 +1625,8 @@ mod tests {
 
         // What the upstream saw — after decryption, so this is the real
         // end-to-end content, not a transcript of the wire.
-        let seen = upstream.await.unwrap();
+        let (seen, negotiated) = upstream.await.unwrap();
+        assert_eq!(negotiated, expected);
         let seen = std::str::from_utf8(&seen).unwrap();
         assert!(
             seen.contains("Authorization: Bearer s3cret-token\r\n"),
@@ -1568,7 +1646,7 @@ mod tests {
     #[tokio::test]
     async fn egress_tls_refuses_an_untrusted_upstream() {
         let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
-        let (upstream_addr, upstream) = tls_upstream_once(response).await;
+        let (upstream_addr, upstream) = tls_upstream_once(response, false).await;
         let registry = Registry::new();
         let mut entry = egress_entry("github.api.test", upstream_addr.to_string());
         let spec = entry.egress.as_mut().unwrap();

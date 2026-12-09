@@ -141,7 +141,7 @@ fn load_certified_key(cert_path: &Path, key_path: &Path) -> Result<CertifiedKey>
         .transpose()?
         .ok_or_else(|| anyhow::anyhow!("no private key in {}", key_path.display()))?;
     let signing_key =
-        rustls::crypto::ring::sign::any_supported_type(&key).context("parsing private key")?;
+        rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).context("parsing private key")?;
 
     Ok(CertifiedKey::new(certs, signing_key))
 }

@@ -402,6 +402,8 @@ portman add ingress.acme.internal  127.0.0.1:3070
 
 ## TLS
 
+Portman prefers hybrid X25519 + ML-KEM-768 for its inbound and outbound TLS key exchange, including Infisical connections. Peers that support only classical key exchange can still connect. Local HTTPS continues to use mkcert certificates.
+
 TLS is configured per TLD, backed by [`mkcert`](https://github.com/FiloSottile/mkcert)'s local CA:
 
 ```bash
