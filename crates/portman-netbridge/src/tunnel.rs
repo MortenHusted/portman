@@ -170,13 +170,22 @@ impl Peer {
         remote_public: &x25519::PublicKey,
         persistent_keepalive: Option<u16>,
     ) -> Self {
+        Self::with_preshared_key(own, remote_public, persistent_keepalive, None)
+    }
+
+    pub(crate) fn with_preshared_key(
+        own: &Keypair,
+        remote_public: &x25519::PublicKey,
+        persistent_keepalive: Option<u16>,
+        preshared_key: Option<[u8; 32]>,
+    ) -> Self {
         // Clone the secret because `Tunn::new` takes it by value and we
         // want `Keypair` to stay immutable after construction.
         let secret = own.secret.clone();
         let inner = Tunn::new(
             secret,
             *remote_public,
-            None, // no preshared key — portman doesn't need it
+            preshared_key,
             persistent_keepalive,
             0,    // single-peer tunnel; index 0 is fine
             None, // use boringtun's default rate limiter
@@ -294,11 +303,16 @@ mod tests {
     /// wired into the daemon's packet pump.
     #[test]
     fn peer_handshake_and_data_round_trip() {
+        assert_peer_round_trip(None);
+        assert_peer_round_trip(Some([42; 32]));
+    }
+
+    fn assert_peer_round_trip(preshared_key: Option<[u8; 32]>) {
         // Two keypairs: "host" = macOS side, "vm" = Linux peer.
         let host_kp = Keypair::generate();
         let vm_kp = Keypair::generate();
-        let mut host = Peer::new(&host_kp, vm_kp.public(), None);
-        let mut vm = Peer::new(&vm_kp, host_kp.public(), None);
+        let mut host = Peer::with_preshared_key(&host_kp, vm_kp.public(), None, preshared_key);
+        let mut vm = Peer::with_preshared_key(&vm_kp, host_kp.public(), None, preshared_key);
 
         // Scratch buffers sized for any WireGuard frame the handshake
         // + data carries. 2 KiB is way more than enough (largest
@@ -367,6 +381,30 @@ mod tests {
                 );
             }
             other => panic!("expected WriteToTunnelV4, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn host_refuses_peers_without_the_bridge_preshared_key() {
+        let host_key = Keypair::generate();
+        let vm_key = Keypair::generate();
+        for wrong_key in [None, Some([17; 32])] {
+            let mut host =
+                Peer::with_preshared_key(&host_key, vm_key.public(), None, Some([42; 32]));
+            let mut vm = Peer::with_preshared_key(&vm_key, host_key.public(), None, wrong_key);
+            let mut host_out = [0; 2048];
+            let mut vm_out = [0; 2048];
+
+            let TunnResult::WriteToNetwork(init) = host.encapsulate(&[], &mut host_out) else {
+                panic!("expected handshake initiation");
+            };
+            let TunnResult::WriteToNetwork(reply) = vm.decapsulate(init, &mut vm_out) else {
+                panic!("expected handshake response");
+            };
+            assert!(matches!(
+                host.decapsulate(reply, &mut host_out),
+                TunnResult::Err(_)
+            ));
         }
     }
 }

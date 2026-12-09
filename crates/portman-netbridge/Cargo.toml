@@ -30,6 +30,7 @@ futures-util.workspace = true
 boringtun = "0.7.1"
 # Phase B.0: random-key generation for WireGuard static keypairs.
 rand = "0.8"
+zeroize = "1"
 # Phase B.1: allocate a `utun` device on macOS and shuttle packets
 # through it. Feature `async` enables tokio integration.
 tun = { version = "0.8", features = ["async"] }
