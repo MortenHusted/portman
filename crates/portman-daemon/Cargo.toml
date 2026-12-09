@@ -40,7 +40,7 @@ nix = { version = "0.29", features = ["net", "user", "signal", "process", "resou
 # Boot-reconciliation identity checks + per-service resource sampling.
 sysinfo = "0.39"
 # Service log store (bundled: no system sqlite dependency).
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 # Infisical universal-auth + secret listing (rustls to match the workspace).
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 # Service `watch` paths: notify supplies both backends, the debouncer collapses
