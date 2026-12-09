@@ -3476,10 +3476,7 @@ mod tests {
             .unwrap();
         sup.up(&["stubborn".to_string()]).await.unwrap();
         wait_for_state(&sup, "stubborn", StateKind::Ready, Duration::from_secs(20)).await;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while sink.count_containing("up") == 0 && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_for_line(&sink, |line| line == "up").await;
         let pid = sup.status()[0].pid.unwrap();
 
         let stop_started = Instant::now();
