@@ -77,11 +77,7 @@ fn connect_docker() -> Result<Docker> {
             let Some(s) = path.to_str() else {
                 continue;
             };
-            return Ok(Docker::connect_with_socket(
-                s,
-                120,
-                bollard::API_DEFAULT_VERSION,
-            )?);
+            return Ok(Docker::connect_with_host(&format!("unix://{s}"))?);
         }
     }
     anyhow::bail!(

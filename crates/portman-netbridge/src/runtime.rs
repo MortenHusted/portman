@@ -2764,8 +2764,9 @@ destination: 172.18.0.0
                 }
             });
             let engine = Self {
-                docker: Docker::connect_with_http(&address, 5, bollard::API_DEFAULT_VERSION)
-                    .unwrap(),
+                docker: Docker::connect_with_host(&format!("http://{address}"))
+                    .unwrap()
+                    .with_timeout(Duration::from_secs(5)),
                 holds,
                 requests,
                 refusals,
