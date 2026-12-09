@@ -38,10 +38,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
+use bollard::models::{ContainerCreateBody, HostConfig};
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, RemoveContainerOptionsBuilder, StartContainerOptions,
 };
-use bollard::secret::{ContainerCreateBody, HostConfig};
 use bollard::Docker;
 use boringtun::noise::TunnResult;
 use portman_core::paths::docker_socket_candidates;
@@ -52,7 +52,7 @@ use portman_netbridge::tunnel::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UdpSocket;
 use tokio::sync::Mutex;
-use tun::Device;
+use tun::AbstractDevice;
 
 const SETUP_IMAGE: &str = "portman-netbridge/setup:local";
 const SETUP_CONTAINER: &str = "portman-netbridge-setup";
@@ -77,10 +77,10 @@ async fn main() -> Result<()> {
     cfg.address(HOST_TUNNEL_IP)
         .netmask((255, 255, 255, 0))
         .destination(VM_TUNNEL_IP)
-        .mtu(i32::from(TUNNEL_MTU))
+        .mtu(TUNNEL_MTU)
         .up();
     let device = tun::create_as_async(&cfg).context("creating utun")?;
-    let utun_name = device.get_ref().name().context("utun name")?;
+    let utun_name = device.tun_name().context("utun name")?;
     eprintln!("✓ utun        → {utun_name}");
 
     run_route("add", PORTMAN_SUBNET_CIDR, &utun_name)?;

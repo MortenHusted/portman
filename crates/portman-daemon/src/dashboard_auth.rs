@@ -18,7 +18,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use rand::RngCore;
+use rand::Rng;
 use subtle::ConstantTimeEq;
 
 /// Hex-encoded 256-bit token.

@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use notify::{Config, EventKind, PollWatcher, RecommendedWatcher, RecursiveMode};
-use notify_debouncer_full::{new_debouncer_opt, DebounceEventResult, Debouncer, RecommendedCache};
+use notify_debouncer_full::{
+    new_debouncer_opt, Config as DebouncerConfig, DebounceEventResult, Debouncer, RecommendedCache,
+};
 use portman_protocol::WatchMode;
 use tokio::sync::watch;
 use tracing::{debug, warn};
@@ -76,21 +78,18 @@ pub(crate) fn spawn(
         }
     };
 
+    let config = DebouncerConfig::default().with_timeout(debounce);
     let mut backend = match mode {
         WatchMode::Native => new_debouncer_opt::<_, RecommendedWatcher, RecommendedCache>(
-            debounce,
-            None,
+            config.with_notify_config(Config::default()),
             handler,
             RecommendedCache::new(),
-            Config::default(),
         )
         .map(Backend::Native),
         WatchMode::Poll => new_debouncer_opt::<_, PollWatcher, RecommendedCache>(
-            debounce,
-            None,
+            config.with_notify_config(Config::default().with_poll_interval(POLL_INTERVAL)),
             handler,
             RecommendedCache::new(),
-            Config::default().with_poll_interval(POLL_INTERVAL),
         )
         .map(Backend::Poll),
     }

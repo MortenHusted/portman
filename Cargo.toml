@@ -23,8 +23,8 @@ portman-protocol = { path = "crates/portman-protocol" }
 portman-daemon = { path = "crates/portman-daemon" }
 
 anyhow = "1"
-base64 = "0.22"
-bollard = "0.19"
+base64 = "0.23"
+bollard = "0.22"
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 futures-util = "0.3"
 crossterm = { version = "0.29", features = ["event-stream"] }

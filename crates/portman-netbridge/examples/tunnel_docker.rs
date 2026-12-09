@@ -44,11 +44,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
+use bollard::models::{ContainerCreateBody, HostConfig, Ipam, IpamConfig, NetworkCreateRequest};
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, InspectContainerOptions, RemoveContainerOptionsBuilder,
     StartContainerOptions,
 };
-use bollard::secret::{ContainerCreateBody, HostConfig, Ipam, IpamConfig, NetworkCreateRequest};
 use bollard::Docker;
 use boringtun::noise::TunnResult;
 use portman_core::paths::docker_socket_candidates;
@@ -59,7 +59,7 @@ use portman_netbridge::tunnel::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UdpSocket;
 use tokio::sync::Mutex;
-use tun::Device;
+use tun::AbstractDevice;
 
 const SETUP_IMAGE: &str = "portman-netbridge/setup:local";
 const SETUP_CONTAINER: &str = "portman-netbridge-setup";
@@ -87,10 +87,10 @@ async fn main() -> Result<()> {
     cfg.address(HOST_TUNNEL_IP)
         .netmask((255, 255, 255, 0))
         .destination(VM_TUNNEL_IP)
-        .mtu(i32::from(TUNNEL_MTU))
+        .mtu(TUNNEL_MTU)
         .up();
     let device = tun::create_as_async(&cfg).context("creating utun")?;
-    let utun_name = device.get_ref().name().context("utun name")?;
+    let utun_name = device.tun_name().context("utun name")?;
     eprintln!("✓ utun        → {utun_name}");
 
     run_route("add", PORTMAN_SUBNET_CIDR, &utun_name)?;
@@ -369,15 +369,15 @@ async fn create_portman_network(docker: &Docker) -> Result<()> {
 
 async fn spawn_test_container(docker: &Docker) -> Result<()> {
     // Request a specific IP so the ping target is predictable.
-    let endpoint = bollard::secret::EndpointSettings {
-        ipam_config: Some(bollard::secret::EndpointIpamConfig {
+    let endpoint = bollard::models::EndpointSettings {
+        ipam_config: Some(bollard::models::EndpointIpamConfig {
             ipv4_address: Some(CONTAINER_IP_POOL_START.to_string()),
             ipv6_address: None,
             link_local_ips: None,
         }),
         ..Default::default()
     };
-    let networking_config = bollard::secret::NetworkingConfig {
+    let networking_config = bollard::models::NetworkingConfig {
         endpoints_config: Some(HashMap::from([(PORTMAN_NETWORK.to_string(), endpoint)])),
     };
 

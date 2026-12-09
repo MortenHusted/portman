@@ -47,7 +47,7 @@ use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 use tokio::net::UdpSocket;
 use tokio::sync::Mutex;
-use tun::Device;
+use tun::AbstractDevice;
 
 /// Pretend-VM UDP port. Nothing binds here — we send handshake-inits
 /// into the void to prove the outbound path fires. Different from
@@ -85,10 +85,10 @@ async fn main() -> Result<()> {
         .address(HOST_TUNNEL_IP)
         .netmask((255, 255, 255, 0))
         .destination(VM_TUNNEL_IP)
-        .mtu(i32::from(TUNNEL_MTU))
+        .mtu(TUNNEL_MTU)
         .up();
     let device = tun::create_as_async(&config).context("creating async utun")?;
-    let name = device.get_ref().name().context("reading utun name")?;
+    let name = device.tun_name().context("reading utun name")?;
     eprintln!("✓ utun up        → {name}");
     run_route("add", PORTMAN_SUBNET_CIDR, &name)?;
     eprintln!("✓ route installed → {PORTMAN_SUBNET_CIDR} dev {name}");
