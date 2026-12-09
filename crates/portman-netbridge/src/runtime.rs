@@ -33,8 +33,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bollard::container::LogOutput;
 use bollard::errors::Error as DockerError;
+use bollard::exec::{CreateExecOptions, StartExecOptions, StartExecResults};
 use bollard::models::{
     ContainerCreateBody, ContainerState, HostConfig, Ipam, IpamConfig, NetworkCreateRequest,
     RestartPolicy, RestartPolicyNameEnum,
@@ -49,12 +51,14 @@ use bollard::Docker;
 use boringtun::noise::TunnResult;
 use futures_util::TryStreamExt;
 use portman_core::NetbridgeMode;
+use rand::{rngs::OsRng, RngCore};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UdpSocket;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 use tun::AbstractDevice;
+use zeroize::Zeroizing;
 
 use crate::tunnel::{
     public_key_from_base64, Keypair, Peer, DOCKER_BRIDGE_CIDR, DOCKER_BRIDGE_GATEWAY,
@@ -96,6 +100,7 @@ const SETUP_STOP_TIMEOUT_SECS: i32 = 5;
 const SETUP_REMOVE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a new setup container has to print the VM's public key.
 const SETUP_KEY_TIMEOUT: Duration = Duration::from_secs(10);
+const SETUP_PRESHARED_KEY_TIMEOUT: Duration = Duration::from_secs(5);
 const LABEL_HOST: &str = "dev.portman.host";
 const ROUTE_RECONCILE_PERIOD: Duration = Duration::from_secs(5);
 /// A `route` command takes milliseconds. A bridge that ends waits for the
@@ -124,12 +129,16 @@ pub const ENGINE_STEP_BUDGET: Duration =
 
 /// As [`ENGINE_STEP_BUDGET`], for a start. A start removes the setup
 /// container of an earlier bridge, waits `SETUP_KEY_TIMEOUT` for the key
-/// of the new one, and removes that one when no key came. The budget is
+/// of the new one, provisions its preshared key, and removes the new
+/// container on failure. The budget is
 /// those waits and `REQUESTS_MARGIN_SECS`, so that a start that uses up
 /// every wait still ends with its own error and with its setup container
 /// gone.
 pub const ENGINE_START_BUDGET: Duration = Duration::from_secs(
-    2 * SETUP_REMOVAL_WAITS_SECS + SETUP_KEY_TIMEOUT.as_secs() + REQUESTS_MARGIN_SECS,
+    2 * SETUP_REMOVAL_WAITS_SECS
+        + SETUP_KEY_TIMEOUT.as_secs()
+        + SETUP_PRESHARED_KEY_TIMEOUT.as_secs()
+        + REQUESTS_MARGIN_SECS,
 );
 
 /// A step that is cut leaves in the engine what it had done by then.
@@ -225,6 +234,14 @@ impl Runtime {
 
     async fn bring_up(docker: Docker, options: RuntimeOptions, host_kp: &Keypair) -> Result<Self> {
         let host_pub = host_kp.public_base64();
+        let mut preshared_key = Zeroizing::new([0u8; 32]);
+        OsRng
+            .try_fill_bytes(&mut *preshared_key)
+            .map_err(|err| anyhow!("generating WireGuard preshared key: {err}"))?;
+        anyhow::ensure!(
+            *preshared_key != [0; 32],
+            "generated a disabled WireGuard preshared key"
+        );
         if is_new_host_key(&host_pub) {
             info!(
                 %host_pub,
@@ -273,6 +290,17 @@ impl Runtime {
         remove_existing_setup_container(&docker, &listen_port).await?;
         let (setup_container_id, vm_pubkey) =
             spawn_setup_container(&docker, host_kp, options.listen_port, &listen_port).await?;
+        let provision = tokio::time::timeout(
+            SETUP_PRESHARED_KEY_TIMEOUT,
+            provision_preshared_key(&docker, &setup_container_id, &host_pub, &preshared_key),
+        )
+        .await
+        .context("timed out setting the VM WireGuard preshared key")
+        .and_then(|result| result);
+        if let Err(err) = provision {
+            best_effort_remove_setup_container(&docker, &listen_port).await;
+            return Err(err);
+        }
         info!(container = SETUP_CONTAINER, "VM setup container running");
 
         // ── utun + routes, last, and rolled back together on failure
@@ -285,7 +313,13 @@ impl Runtime {
         };
 
         // ── Peer + shared state
-        let peer = Arc::new(Mutex::new(Peer::new(host_kp, &vm_pubkey, Some(25))));
+        let peer = Arc::new(Mutex::new(Peer::with_preshared_key(
+            host_kp,
+            &vm_pubkey,
+            Some(25),
+            Some(*preshared_key),
+        )));
+        drop(preshared_key);
         let vm_endpoint: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
         let (dev_read, dev_write) = tokio::io::split(device);
 
@@ -800,6 +834,76 @@ async fn spawn_setup_container(
             }
         }
     }
+}
+
+async fn provision_preshared_key(
+    docker: &Docker,
+    container: &str,
+    host_public_key: &str,
+    key: &[u8; 32],
+) -> Result<()> {
+    let exec = docker
+        .create_exec(
+            container,
+            CreateExecOptions {
+                attach_stdin: Some(true),
+                attach_stdout: Some(true),
+                attach_stderr: Some(true),
+                cmd: Some(vec![
+                    "wg",
+                    "set",
+                    "chip0",
+                    "peer",
+                    host_public_key,
+                    "preshared-key",
+                    "/dev/stdin",
+                ]),
+                ..Default::default()
+            },
+        )
+        .await
+        .context("creating WireGuard preshared-key setup command")?;
+
+    let StartExecResults::Attached {
+        mut input,
+        mut output,
+    } = docker
+        .start_exec(&exec.id, Some(StartExecOptions::default()))
+        .await
+        .context("starting WireGuard preshared-key setup command")?
+    else {
+        anyhow::bail!("WireGuard preshared-key setup needs Docker exec stdin");
+    };
+
+    let mut encoded = Zeroizing::new([0u8; 45]);
+    let len = STANDARD
+        .encode_slice(key, &mut encoded[..44])
+        .context("encoding WireGuard preshared key")?;
+    encoded[len] = b'\n';
+    input
+        .write_all(&encoded[..=len])
+        .await
+        .context("sending WireGuard preshared key to the VM")?;
+    input
+        .shutdown()
+        .await
+        .context("closing WireGuard key input")?;
+    drop(encoded);
+
+    while output
+        .try_next()
+        .await
+        .context("waiting for WireGuard key setup")?
+        .is_some()
+    {}
+    let status = docker
+        .inspect_exec(&exec.id)
+        .await
+        .context("checking WireGuard key setup")?;
+    if status.running != Some(false) || status.exit_code != Some(0) {
+        anyhow::bail!("VM refused the WireGuard preshared key");
+    }
+    Ok(())
 }
 
 fn setup_container_env(host: &Keypair, listen_port: u16) -> Vec<String> {

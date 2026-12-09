@@ -23,6 +23,10 @@ The setup container generates the VM-side private key internally and prints
 `VM_PUBKEY=<base64>` on startup. The host runtime reads that public key from
 container logs; the private key is not passed through Docker env.
 
+The managed daemon provisions a fresh 256-bit WireGuard preshared key over
+the local Docker socket before it installs host routes. The key travels in
+the setup command’s stdin. Only the public peer keys appear in Docker metadata and logs. This uses WireGuard’s standard preshared-key mode.
+
 The setup container also marks `chip0` as Portman's trusted VM ingress
 interface in iptables. Docker bridge networks install isolation rules that
 otherwise block direct routing to container IPs; accepting packets that arrive

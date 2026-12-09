@@ -2115,6 +2115,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tun",
+ "zeroize",
 ]
 
 [[package]]
