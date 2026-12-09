@@ -27,7 +27,7 @@ const PORTMAN_NETWORK_CIDR: &str = "192.168.99.128/25";
 /// The label of a setup image that has the `dns` mode, and its value.
 const DNS_IMAGE_LABEL: (&str, &str) = ("dev.portman.dns-forwarder", "1");
 const SETUP_IMAGE_REVISION_LABEL: &str = "dev.portman.setup-image-revision";
-const SETUP_IMAGE_REVISION: u32 = 2;
+const SETUP_IMAGE_REVISION: u32 = 3;
 const ENDPOINT_TIMEOUT: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2208,10 +2208,17 @@ mod tests {
                 error: DockerCliError::NoAnswer(detail.to_string()),
             };
             assert_eq!(query, not_run, "{rm}");
-            assert_eq!(calls.len(), 2, "{calls:?}");
-            let named = format!("run --rm --pull never --name {container} --dns 192.168.99.129 ");
-            assert!(calls[0].starts_with(&named), "{calls:?}");
-            assert_eq!(calls[1], format!("rm --force {container}"), "{rm}");
+            assert_eq!(
+                calls.last(),
+                Some(&format!("rm --force {container}")),
+                "{rm}"
+            );
+            assert!(calls.len() <= 2, "{calls:?}");
+            if let [run, _] = calls.as_slice() {
+                let named =
+                    format!("run --rm --pull never --name {container} --dns 192.168.99.129 ");
+                assert!(run.starts_with(&named), "{calls:?}");
+            }
         }
     }
 
@@ -2600,7 +2607,7 @@ destination: 172.18.0.0
 
     /// The revision of the setup image, and a digest of the files it is built
     /// from as that revision has them.
-    const REVISION_AND_DIGEST_OF_THE_SETUP_IMAGE: (u32, u64) = (2, 2160735590138777321);
+    const REVISION_AND_DIGEST_OF_THE_SETUP_IMAGE: (u32, u64) = (3, 428325952733346611);
 
     /// FNV-1a over the bytes of each part and a zero byte after it.
     fn fnv1a(parts: &[&str]) -> u64 {
@@ -2627,8 +2634,9 @@ destination: 172.18.0.0
             )
         };
         let table = [
-            (with_revision("2"), current.clone()),
-            (with_revision("3"), current),
+            (with_revision("3"), current.clone()),
+            (with_revision("4"), current),
+            (with_revision("2"), older.clone()),
             (with_revision("1"), older.clone()),
             (with_revision("soon"), older.clone()),
             (

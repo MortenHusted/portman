@@ -2466,7 +2466,13 @@ fn marker_identity_matches(marker: &RunningMarker) -> bool {
     }
 
     let sys_pid = sysinfo::Pid::from_u32(marker.pid);
-    let mut system = sysinfo::System::new();
+    let mut system = match sysinfo::System::new() {
+        Ok(system) => system,
+        Err(error) => {
+            warn!(pid = marker.pid, %error, "could not read the process table for boot reconciliation");
+            return false;
+        }
+    };
     system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[sys_pid]), true);
     let Some(process) = system.process(sys_pid) else {
         warn!(

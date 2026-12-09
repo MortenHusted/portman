@@ -1473,13 +1473,11 @@ mod tests {
     async fn tls_upstream_once(
         response: &'static [u8],
     ) -> (SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
+        use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-        let mut key_bytes = TEST_KEY_PEM.as_bytes();
-        let key = rustls_pemfile::private_key(&mut key_bytes)
-            .unwrap()
-            .expect("test key parses");
-        let certs: Vec<_> = rustls_pemfile::certs(&mut TEST_CERT_PEM.as_bytes())
+        let key = PrivateKeyDer::from_pem_slice(TEST_KEY_PEM.as_bytes()).expect("test key parses");
+        let certs: Vec<_> = CertificateDer::pem_slice_iter(TEST_CERT_PEM.as_bytes())
             .collect::<Result<_, _>>()
             .unwrap();
         let mut config = rustls::ServerConfig::builder()

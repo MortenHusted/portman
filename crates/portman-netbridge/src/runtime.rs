@@ -27,7 +27,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::net::SocketAddr;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::process::{Command as StdCommand, Output, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,14 +35,15 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use bollard::container::LogOutput;
 use bollard::errors::Error as DockerError;
-use bollard::query_parameters::{
-    CreateContainerOptionsBuilder, InspectContainerOptions, InspectNetworkOptions,
-    ListContainersOptionsBuilder, ListNetworksOptionsBuilder, LogsOptionsBuilder,
-    RemoveContainerOptionsBuilder, StartContainerOptions, StopContainerOptionsBuilder,
-};
-use bollard::secret::{
+use bollard::models::{
     ContainerCreateBody, ContainerState, HostConfig, Ipam, IpamConfig, NetworkCreateRequest,
     RestartPolicy, RestartPolicyNameEnum,
+};
+use bollard::query_parameters::{
+    CreateContainerOptionsBuilder, InspectContainerOptions, InspectImageOptions,
+    InspectNetworkOptions, ListContainersOptionsBuilder, ListNetworksOptionsBuilder,
+    LogsOptionsBuilder, RemoveContainerOptionsBuilder, StartContainerOptions,
+    StopContainerOptionsBuilder,
 };
 use bollard::Docker;
 use boringtun::noise::TunnResult;
@@ -53,7 +54,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
-use tun::Device;
+use tun::AbstractDevice;
 
 use crate::tunnel::{
     public_key_from_base64, Keypair, Peer, DOCKER_BRIDGE_CIDR, DOCKER_BRIDGE_GATEWAY,
@@ -454,11 +455,16 @@ fn open_utun(extra_route_cidrs: &BTreeSet<String>) -> Result<(tun::AsyncDevice, 
     cfg.address(HOST_TUNNEL_IP)
         .netmask((255, 255, 255, 0))
         .destination(VM_TUNNEL_IP)
-        .mtu(i32::from(TUNNEL_MTU))
+        .mtu(TUNNEL_MTU)
         .up();
     let device = tun::create_as_async(&cfg).context("creating utun")?;
-    prevent_child_inheritance(device.get_ref().as_raw_fd())?;
-    let utun_name = device.get_ref().name().context("utun name")?;
+    #[allow(unsafe_code)]
+    let fd = unsafe {
+        // SAFETY: device owns this descriptor throughout prevent_child_inheritance.
+        BorrowedFd::borrow_raw(device.as_raw_fd())
+    };
+    prevent_child_inheritance(fd)?;
+    let utun_name = device.tun_name().context("utun name")?;
     info!(utun = %utun_name, "utun up");
     remember_own_utun(&utun_name);
 
@@ -478,7 +484,7 @@ fn open_utun(extra_route_cidrs: &BTreeSet<String>) -> Result<(tun::AsyncDevice, 
     Ok((device, utun_name))
 }
 
-fn prevent_child_inheritance(fd: RawFd) -> Result<()> {
+fn prevent_child_inheritance(fd: BorrowedFd<'_>) -> Result<()> {
     use nix::fcntl::{fcntl, FcntlArg, FdFlag};
 
     let flags = FdFlag::from_bits_retain(fcntl(fd, FcntlArg::F_GETFD)?);
@@ -1177,7 +1183,10 @@ pub enum DnsForwarder {
 /// The id of the setup image, when the engine has one with the `dns` mode.
 /// The answer comes from the image's labels, so no container runs for it.
 async fn setup_image_with_dns_mode(docker: &Docker) -> Result<Option<String>> {
-    let image = match docker.inspect_image(SETUP_IMAGE).await {
+    let image = match docker
+        .inspect_image(SETUP_IMAGE, None::<InspectImageOptions>)
+        .await
+    {
         Ok(image) => image,
         Err(err) if docker_not_found(&err) => return Ok(None),
         Err(err) => return Err(err).context("inspecting the netbridge setup image"),
@@ -1308,7 +1317,8 @@ async fn create_dns_forwarder(docker: &Docker, image: &str, cmd: Vec<String>) ->
     docker
         .start_container(DNS_CONTAINER, None::<StartContainerOptions>)
         .await
-        .context("starting the dns forwarder container")
+        .context("starting the dns forwarder container")?;
+    Ok(())
 }
 
 /// Removes the forwarder container when it carries portman's labels, by the
@@ -2068,12 +2078,13 @@ mod tests {
     #[test]
     fn tunnel_descriptor_is_not_inherited_by_a_child() {
         use nix::fcntl::{fcntl, FcntlArg, FdFlag};
+        use std::os::fd::AsFd;
         use std::os::unix::net::UnixStream;
 
         let (socket, _peer) = UnixStream::pair().unwrap();
         let fd = socket.as_raw_fd();
-        fcntl(fd, FcntlArg::F_SETFD(FdFlag::empty())).unwrap();
-        prevent_child_inheritance(fd).unwrap();
+        fcntl(&socket, FcntlArg::F_SETFD(FdFlag::empty())).unwrap();
+        prevent_child_inheritance(socket.as_fd()).unwrap();
 
         let output = StdCommand::new("/bin/sh")
             .args(["-c", &format!("test ! -e /dev/fd/{fd}")])
@@ -2753,8 +2764,9 @@ destination: 172.18.0.0
                 }
             });
             let engine = Self {
-                docker: Docker::connect_with_http(&address, 5, bollard::API_DEFAULT_VERSION)
-                    .unwrap(),
+                docker: Docker::connect_with_host(&format!("http://{address}"))
+                    .unwrap()
+                    .with_timeout(Duration::from_secs(5)),
                 holds,
                 requests,
                 refusals,

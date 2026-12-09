@@ -29,10 +29,16 @@ pub(crate) fn new_shared_samples() -> SharedSamples {
 /// `System` across `collect()` calls makes `cpu_usage()` a delta over the
 /// existing poll cadence (TUI 2 s, dashboard 5 s) — same window semantics
 /// as the docker sampler (KTD5).
-pub(crate) type SharedSystem = Arc<std::sync::Mutex<sysinfo::System>>;
+pub(crate) type SharedSystem = Option<Arc<std::sync::Mutex<sysinfo::System>>>;
 
 pub(crate) fn new_shared_system() -> SharedSystem {
-    Arc::new(std::sync::Mutex::new(sysinfo::System::new()))
+    match sysinfo::System::new() {
+        Ok(system) => Some(Arc::new(std::sync::Mutex::new(system))),
+        Err(error) => {
+            tracing::warn!(%error, "could not initialize service resource sampling");
+            None
+        }
+    }
 }
 
 /// How often the background sampler ticks. Also the resolution of every
@@ -291,24 +297,25 @@ pub(crate) async fn collect(state: &DaemonState) -> ResourceUsageSnapshot {
     // Supervised services ride the same on-demand path; the pgid sweep is
     // bounded per-pid work, moved off the reactor.
     let groups = state.supervisor.running_groups();
-    let services = if groups.is_empty() {
-        Vec::new()
-    } else {
-        let system = state.service_sampler.clone();
-        match tokio::task::spawn_blocking(move || {
-            let mut system = system.lock().expect("service sampler lock poisoned");
-            sample_service_groups(&mut system, &groups)
-        })
-        .await
-        {
-            Ok(rows) => rows,
-            Err(err) => {
-                // A sampler panic used to become silently blank service
-                // metrics; at least say what happened.
-                tracing::warn!(%err, "service sampler task failed; service metrics blank this tick");
-                Vec::new()
+    let services = match (groups.is_empty(), &state.service_sampler) {
+        (false, Some(system)) => {
+            let system = Arc::clone(system);
+            match tokio::task::spawn_blocking(move || {
+                let mut system = system.lock().expect("service sampler lock poisoned");
+                sample_service_groups(&mut system, &groups)
+            })
+            .await
+            {
+                Ok(rows) => rows,
+                Err(err) => {
+                    // A sampler panic used to become silently blank service
+                    // metrics; at least say what happened.
+                    tracing::warn!(%err, "service sampler task failed; service metrics blank this tick");
+                    Vec::new()
+                }
             }
         }
+        _ => Vec::new(),
     };
 
     let totals = totals_for(&rows);
@@ -908,7 +915,7 @@ mod service_sampling_tests {
         let mut child = leader.spawn().unwrap();
         let pid = child.id();
 
-        let mut system = sysinfo::System::new();
+        let mut system = sysinfo::System::new().unwrap();
         let groups = vec![RunningGroup {
             name: "tree".into(),
             host: Some("tree.internal".into()),
@@ -947,7 +954,7 @@ mod service_sampling_tests {
     /// never reaches the sampler).
     #[test]
     fn no_groups_no_rows() {
-        let mut system = sysinfo::System::new();
+        let mut system = sysinfo::System::new().unwrap();
         assert!(sample_service_groups(&mut system, &[]).is_empty());
     }
 
@@ -959,7 +966,7 @@ mod service_sampling_tests {
         let pid = child.id();
         child.wait().unwrap();
 
-        let mut system = sysinfo::System::new();
+        let mut system = sysinfo::System::new().unwrap();
         let groups = vec![RunningGroup {
             name: "ghost".into(),
             host: None,

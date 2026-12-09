@@ -20,6 +20,7 @@ use std::sync::{Arc, RwLock};
 
 use anyhow::{bail, Context, Result};
 use portman_core::{Mode, Registry, TlsStore};
+use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::sign::CertifiedKey;
 use tracing::{info, warn};
@@ -130,13 +131,14 @@ fn load_certified_key(cert_path: &Path, key_path: &Path) -> Result<CertifiedKey>
     let cert_bytes = std::fs::read(cert_path)?;
     let key_bytes = std::fs::read(key_path)?;
 
-    let certs: Vec<CertificateDer<'static>> =
-        rustls_pemfile::certs(&mut cert_bytes.as_slice()).collect::<Result<_, _>>()?;
+    let certs = CertificateDer::pem_slice_iter(&cert_bytes).collect::<Result<Vec<_>, _>>()?;
     if certs.is_empty() {
         bail!("no certs found in {}", cert_path.display());
     }
 
-    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut key_bytes.as_slice())?
+    let key = PrivateKeyDer::pem_slice_iter(&key_bytes)
+        .next()
+        .transpose()?
         .ok_or_else(|| anyhow::anyhow!("no private key in {}", key_path.display()))?;
     let signing_key =
         rustls::crypto::ring::sign::any_supported_type(&key).context("parsing private key")?;

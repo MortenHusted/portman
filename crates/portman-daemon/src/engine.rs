@@ -189,7 +189,7 @@ const SETTLED: Duration = Duration::from_secs(10);
 /// A handle on the socket at `path`. `None` when bollard refuses the path,
 /// as it does when no file is there.
 pub(crate) fn open_socket(path: &Path) -> Option<Docker> {
-    Docker::connect_with_socket(path.to_str()?, 120, bollard::API_DEFAULT_VERSION).ok()
+    Docker::connect_with_host(&format!("unix://{}", path.to_str()?)).ok()
 }
 
 /// Owns the link for as long as the daemon polls it. Every connect attempt
@@ -995,8 +995,13 @@ pub(crate) mod tests {
         async fn serve_held(&self, pipe: &mut tokio::io::DuplexStream, request_line: &str) {
             let mut words = request_line.split(' ');
             let (method, url) = (words.next().unwrap(), words.next().unwrap());
-            let path = url.trim_start_matches(ENGINE_URL);
-            let path = path.split('?').next().unwrap();
+            let path = url
+                .trim_start_matches(ENGINE_URL)
+                .split('?')
+                .next()
+                .unwrap();
+            let api_prefix = format!("/v{}", bollard::API_DEFAULT_VERSION);
+            let path = path.strip_prefix(&api_prefix).unwrap_or(path);
             self.calls.lock().unwrap().push(format!("{method} {path}"));
             if self.hangs.lock().unwrap().iter().any(|hung| hung == path) {
                 never_finish(pipe).await;

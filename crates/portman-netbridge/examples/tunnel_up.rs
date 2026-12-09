@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use portman_netbridge::tunnel::{HOST_TUNNEL_IP, PORTMAN_SUBNET_CIDR, TUNNEL_MTU, VM_TUNNEL_IP};
-use tun::Device;
+use tun::AbstractDevice;
 
 const TIMEOUT_SECS: u64 = 30;
 
@@ -61,11 +61,11 @@ fn main() -> Result<()> {
         .address(HOST_TUNNEL_IP)
         .netmask((255, 255, 255, 0))
         .destination(VM_TUNNEL_IP)
-        .mtu(i32::from(TUNNEL_MTU))
+        .mtu(TUNNEL_MTU)
         .up();
 
     let device = tun::create(&config).context("creating utun device")?;
-    let name = device.name().context("reading utun device name")?;
+    let name = device.tun_name().context("reading utun device name")?;
     eprintln!("✓ utun up          → {name} (IP {HOST_TUNNEL_IP}, MTU {TUNNEL_MTU})");
 
     // Install the route. On macOS `route add -net CIDR -interface utunN`
