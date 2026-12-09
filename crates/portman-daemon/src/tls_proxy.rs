@@ -54,7 +54,16 @@ pub(crate) async fn run_on(
         }
     })?;
     info!(%addr, "tls proxy listening");
+    serve(listener, registry, cert_manager, tls_store, bridge).await
+}
 
+pub(super) async fn serve(
+    listener: TcpListener,
+    registry: Registry,
+    cert_manager: CertManager,
+    tls_store: Arc<TlsStore>,
+    bridge: BridgeIfIndex,
+) -> Result<()> {
     let resolver = Arc::new(SniResolver::new(cert_manager, registry.clone(), tls_store));
     let mut server_config = ServerConfig::builder()
         .with_no_client_auth()
