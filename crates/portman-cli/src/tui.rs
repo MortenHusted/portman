@@ -35,7 +35,7 @@ use portman_protocol::{
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph};
 use ratatui::Terminal;
@@ -1247,7 +1247,7 @@ fn render_entries_panel(f: &mut ratatui::Frame<'_>, area: Rect, state: &State) {
                 .add_modifier(Modifier::BOLD),
         )
         .highlight_symbol(" ▶ ");
-    let mut sel = state.entries_sel.clone();
+    let mut sel = state.entries_sel;
     f.render_stateful_widget(list, area, &mut sel);
 }
 
@@ -1315,7 +1315,7 @@ fn render_tlds_panel(f: &mut ratatui::Frame<'_>, area: Rect, state: &State) {
                 .add_modifier(Modifier::BOLD),
         )
         .highlight_symbol(" ▶ ");
-    let mut sel = state.tlds_sel.clone();
+    let mut sel = state.tlds_sel;
     f.render_stateful_widget(list, area, &mut sel);
 }
 
@@ -1354,7 +1354,7 @@ fn render_services_panel(f: &mut ratatui::Frame<'_>, area: Rect, state: &State) 
         .block(block)
         .highlight_style(Style::default().bg(Color::DarkGray).bold())
         .highlight_symbol(" ");
-    let mut sel = state.services_sel.clone();
+    let mut sel = state.services_sel;
     f.render_stateful_widget(list, area, &mut sel);
 }
 
