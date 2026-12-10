@@ -157,18 +157,7 @@ async fn pump_udp(udp: UdpSocket) {
 
 /// Log a one-line summary of an IPv4 packet: protocol, src→dst, size.
 /// IPv6 / malformed packets get a raw hex preview instead.
-fn log_packet(tag: &str, pkt: &[u8]) {
-    if pkt.is_empty() {
-        return;
-    }
-    // Some macOS utun flavours prepend a 4-byte protocol family word
-    // (the "packet information" header) — byte 0..4 is AF_INET/AF_INET6
-    // in native byte order. Detect and skip it.
-    let ip = if pkt.len() > 4 && pkt[0] == 0 && pkt[1] == 0 && (pkt[3] == 2 || pkt[3] == 30) {
-        &pkt[4..]
-    } else {
-        pkt
-    };
+fn log_packet(tag: &str, ip: &[u8]) {
     if ip.is_empty() {
         return;
     }

@@ -169,10 +169,7 @@ async fn main() -> Result<()> {
                             inbound = None;
                         }
                         TunnResult::WriteToTunnelV4(pkt, _) => {
-                            let mut framed = Vec::with_capacity(pkt.len() + 4);
-                            framed.extend_from_slice(&[0, 0, 0, 2]); // AF_INET
-                            framed.extend_from_slice(pkt);
-                            let _ = dev_write.write_all(&framed).await;
+                            let _ = dev_write.write_all(pkt).await;
                             log_ip("utun ←", pkt);
                             break;
                         }
@@ -194,7 +191,7 @@ async fn main() -> Result<()> {
                 let Ok(n) = dev_read.read(&mut pkt).await else {
                     return;
                 };
-                let ip = strip_utun_prefix(&pkt[..n]);
+                let ip = &pkt[..n];
                 log_ip("utun →", ip);
                 let r = {
                     let mut p = peer.lock().await;
@@ -425,14 +422,6 @@ async fn best_effort_remove_network(docker: &Docker, name: &str) {
 }
 
 // ── Packet parse + route helpers (same shape as earlier examples) ──
-
-fn strip_utun_prefix(pkt: &[u8]) -> &[u8] {
-    if pkt.len() > 4 && pkt[0] == 0 && pkt[1] == 0 && (pkt[3] == 2 || pkt[3] == 30) {
-        &pkt[4..]
-    } else {
-        pkt
-    }
-}
 
 fn log_ip(tag: &str, ip: &[u8]) {
     if ip.len() < 20 || ip[0] >> 4 != 4 {
