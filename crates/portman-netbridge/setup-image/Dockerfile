@@ -55,7 +55,7 @@ LABEL dev.portman.dns-forwarder="1"
 # forwarder only for `dev.portman.dns-forwarder=1`, so a higher value there
 # would take the forwarder from a user who built this image and still runs
 # that daemon.
-LABEL dev.portman.setup-image-revision="3"
+LABEL dev.portman.setup-image-revision="4"
 
 RUN apk add --no-cache \
     wireguard-tools \
