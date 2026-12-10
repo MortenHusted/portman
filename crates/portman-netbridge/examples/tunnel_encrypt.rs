@@ -136,7 +136,7 @@ async fn main() -> Result<()> {
                     return;
                 }
             };
-            let pkt = strip_utun_prefix(&pkt_buf[..n]);
+            let pkt = &pkt_buf[..n];
             log_ip_packet("utun →", pkt);
 
             let mut p = peer_for_utun.lock().await;
@@ -185,16 +185,6 @@ async fn main() -> Result<()> {
     udp_task.abort();
     eprintln!("\n✓ pump stopped   → utun {name} + UDP :{HOST_WG_LISTEN_PORT} closed");
     Ok(())
-}
-
-/// Strip macOS's optional 4-byte protocol-family prefix on utun
-/// frames. See `tunnel_pump` for the same detection logic.
-fn strip_utun_prefix(pkt: &[u8]) -> &[u8] {
-    if pkt.len() > 4 && pkt[0] == 0 && pkt[1] == 0 && (pkt[3] == 2 || pkt[3] == 30) {
-        &pkt[4..]
-    } else {
-        pkt
-    }
 }
 
 fn log_ip_packet(tag: &str, ip: &[u8]) {

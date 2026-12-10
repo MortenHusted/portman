@@ -150,19 +150,7 @@ async fn main() -> Result<()> {
                                 inbound = None; // empty-datagram recall
                             }
                             TunnResult::WriteToTunnelV4(pkt, _addr) => {
-                                // Write plaintext IP packet into the
-                                // utun so the kernel receives it.
-                                // macOS utun expects a 4-byte protocol
-                                // family prefix on writes (same frame
-                                // shape it emits on reads): AF_INET =
-                                // 2, big-endian. Without this the
-                                // kernel drops the frame silently and
-                                // ping times out even though the data
-                                // arrived through WireGuard correctly.
-                                let mut framed = Vec::with_capacity(pkt.len() + 4);
-                                framed.extend_from_slice(&[0, 0, 0, 2]); // AF_INET
-                                framed.extend_from_slice(pkt);
-                                if let Err(err) = dev_write.write_all(&framed).await {
+                                if let Err(err) = dev_write.write_all(pkt).await {
                                     eprintln!("utun write error: {err}");
                                 }
                                 log_ip_packet("utun ←", pkt);
@@ -200,7 +188,7 @@ async fn main() -> Result<()> {
                     return;
                 }
             };
-            let ip = strip_utun_prefix(&pkt[..n]);
+            let ip = &pkt[..n];
             log_ip_packet("utun →", ip);
 
             let r = {
@@ -343,14 +331,6 @@ async fn remove_stale_setup(docker: &Docker) -> Option<()> {
 }
 
 // ── Packet utilities (mirrors of tunnel_pump / tunnel_encrypt) ─────
-
-fn strip_utun_prefix(pkt: &[u8]) -> &[u8] {
-    if pkt.len() > 4 && pkt[0] == 0 && pkt[1] == 0 && (pkt[3] == 2 || pkt[3] == 30) {
-        &pkt[4..]
-    } else {
-        pkt
-    }
-}
 
 fn log_ip_packet(tag: &str, ip: &[u8]) {
     if ip.len() < 20 || ip[0] >> 4 != 4 {

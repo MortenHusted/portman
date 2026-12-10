@@ -561,14 +561,10 @@ where
         half: dev_write,
     };
     tokio::spawn(async move {
-        // Sized so no UDP datagram or 1500-MTU container packet can arrive
-        // truncated — a clipped frame would feed decapsulate garbage that
-        // looks like an auth failure. First 4 bytes of `out` hold the
-        // big-endian AF_INET = 2 prefix required by macOS utun so writing to
-        // `dev_write` needs zero per-packet allocations or copies.
+        // Leave room for complete datagrams. The TUN device handles the
+        // macOS protocol header when it writes a decrypted IP packet.
         let mut buf = vec![0u8; usize::from(u16::MAX)];
-        let mut out = vec![0u8; 4 + usize::from(u16::MAX)];
-        out[..4].copy_from_slice(&[0, 0, 0, 2]);
+        let mut out = vec![0u8; usize::from(u16::MAX)];
         let mut last_authenticated_src: Option<SocketAddr> = None;
         let mut send_warned = false;
         loop {
@@ -593,7 +589,7 @@ where
                 let input: &[u8] = if is_first { &buf[..n] } else { &[] };
                 let r = {
                     let mut p = peer.lock().await;
-                    p.decapsulate(input, &mut out[4..])
+                    p.decapsulate(input, &mut out)
                 };
                 match r {
                     TunnResult::Err(_) => break,
@@ -615,8 +611,7 @@ where
                         if is_first {
                             authenticated = true;
                         }
-                        let pkt_len = pkt.len();
-                        if let Err(err) = dev_write.half.write_all(&out[..4 + pkt_len]).await {
+                        if let Err(err) = dev_write.half.write_all(pkt).await {
                             if !send_warned {
                                 warn!(%err, "netbridge rx pump failed to write utun; further failures muted");
                                 send_warned = true;
@@ -668,10 +663,9 @@ where
                     return;
                 }
             };
-            let ip = strip_utun_prefix(&pkt[..n]);
             let r = {
                 let mut p = peer.lock().await;
-                p.encapsulate(ip, &mut out)
+                p.encapsulate(&pkt[..n], &mut out)
             };
             if let TunnResult::WriteToNetwork(frame) = r {
                 if let Some(dest) = *endpoint.lock().await {
@@ -2163,16 +2157,6 @@ fn route_get_exact_utun_interface(stdout: &str, addr: &str) -> Option<String> {
     }
 }
 
-/// macOS utun frames optionally carry a 4-byte protocol-family
-/// prefix. Strip it for consumers that expect raw IP packets.
-fn strip_utun_prefix(pkt: &[u8]) -> &[u8] {
-    if pkt.len() > 4 && pkt[0] == 0 && pkt[1] == 0 && (pkt[3] == 2 || pkt[3] == 30) {
-        &pkt[4..]
-    } else {
-        pkt
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -3416,12 +3400,15 @@ destination: 172.18.0.0
         192, 168, 99, 1, b'e', b'c', b'h', b'o', b'!', b'!', b'!', b'!',
     ];
 
-    async fn rx_pump_that_gets_a_packet(half: Half) -> JoinHandle<()> {
+    async fn rx_pump_that_gets_a_packet<W>(utun: &str, device: W) -> JoinHandle<()>
+    where
+        W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
         let (host, vm) = (Keypair::generate(), Keypair::generate());
         let udp = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
         let to_host = udp.local_addr().unwrap();
         let peer = Arc::new(Mutex::new(Peer::new(&host, vm.public(), None)));
-        let pump = spawn_rx(udp, peer, Arc::default(), half.seen.utun, half);
+        let pump = spawn_rx(udp, peer, Arc::default(), utun, device);
 
         let mut vm = Peer::new(&vm, host.public(), None);
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -3444,6 +3431,19 @@ destination: 172.18.0.0
         };
         socket.send_to(data, to_host).await.unwrap();
         pump
+    }
+
+    #[tokio::test]
+    async fn rx_pump_writes_the_ip_packet_to_the_tun_device() {
+        let (writer, mut reader) = tokio::io::duplex(2048);
+        let pump = rx_pump_that_gets_a_packet("no-device", writer).await;
+        let mut received = [0; ECHO_FROM_THE_VM.len()];
+        tokio::time::timeout(Duration::from_secs(5), reader.read_exact(&mut received))
+            .await
+            .expect("the receive pump writes the packet")
+            .unwrap();
+        pump.abort();
+        assert_eq!(received, ECHO_FROM_THE_VM);
     }
 
     async fn ended(pump: JoinHandle<()>) -> Result<(), tokio::task::JoinError> {
@@ -3475,7 +3475,7 @@ destination: 172.18.0.0
 
         let rx = Seen::claim("utun-of-an-rx-pump-that-panics");
         let passes = Passes::start(&rx);
-        let pump = rx_pump_that_gets_a_packet(rx.half(Ends::ByAPanic)).await;
+        let pump = rx_pump_that_gets_a_packet(rx.utun, rx.half(Ends::ByAPanic)).await;
         assert!(ended(pump).await.unwrap_err().is_panic());
         assert_eq!(passes.end(), 0, "route commands after the rx half dropped");
         assert_eq!(rx.claimed_at_drop(), [false]);
@@ -3487,7 +3487,7 @@ destination: 172.18.0.0
         let passes = Passes::start(&seen);
 
         let tx = tx_pump(seen.half(Ends::ByAnError)).await;
-        let rx = rx_pump_that_gets_a_packet(seen.half(Ends::ByAPanic)).await;
+        let rx = rx_pump_that_gets_a_packet(seen.utun, seen.half(Ends::ByAPanic)).await;
         assert!(ended(tx).await.is_ok());
         assert!(ended(rx).await.unwrap_err().is_panic());
 
