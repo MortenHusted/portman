@@ -27,7 +27,7 @@ const PORTMAN_NETWORK_CIDR: &str = "192.168.99.128/25";
 /// The label of a setup image that has the `dns` mode, and its value.
 const DNS_IMAGE_LABEL: (&str, &str) = ("dev.portman.dns-forwarder", "1");
 const SETUP_IMAGE_REVISION_LABEL: &str = "dev.portman.setup-image-revision";
-const SETUP_IMAGE_REVISION: u32 = 3;
+const SETUP_IMAGE_REVISION: u32 = 4;
 const ENDPOINT_TIMEOUT: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2607,7 +2607,7 @@ destination: 172.18.0.0
 
     /// The revision of the setup image, and a digest of the files it is built
     /// from as that revision has them.
-    const REVISION_AND_DIGEST_OF_THE_SETUP_IMAGE: (u32, u64) = (3, 428325952733346611);
+    const REVISION_AND_DIGEST_OF_THE_SETUP_IMAGE: (u32, u64) = (4, 11382129977415010087);
 
     /// FNV-1a over the bytes of each part and a zero byte after it.
     fn fnv1a(parts: &[&str]) -> u64 {
@@ -2634,8 +2634,9 @@ destination: 172.18.0.0
             )
         };
         let table = [
-            (with_revision("3"), current.clone()),
-            (with_revision("4"), current),
+            (with_revision("4"), current.clone()),
+            (with_revision("5"), current),
+            (with_revision("3"), older.clone()),
             (with_revision("2"), older.clone()),
             (with_revision("1"), older.clone()),
             (with_revision("soon"), older.clone()),

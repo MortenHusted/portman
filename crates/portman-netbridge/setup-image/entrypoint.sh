@@ -159,8 +159,9 @@ ip link add dev chip0 type wireguard
 
 # Configure before bringing the link up: WG rejects traffic until
 # private-key is set.
+# A separate VM listen port keeps automatic port forwarding off the host's WireGuard port.
 wg set chip0 \
-    listen-port 51820 \
+    listen-port 51821 \
     private-key "$PRIVKEY_FILE" \
     peer "$HOST_PUBKEY" \
     endpoint "$HOST_ENDPOINT" \
