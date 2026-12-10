@@ -52,7 +52,9 @@ use boringtun::noise::TunnResult;
 use futures_util::TryStreamExt;
 use portman_core::NetbridgeMode;
 use rand::{rngs::OsRng, RngCore};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(test)]
+use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
 use tokio::net::UdpSocket;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -321,21 +323,21 @@ impl Runtime {
         )));
         drop(preshared_key);
         let vm_endpoint: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
-        let (dev_read, dev_write) = tokio::io::split(device);
+        let device = Arc::new(device);
 
         let rx = spawn_rx(
             udp.clone(),
             peer.clone(),
             vm_endpoint.clone(),
             &utun_name,
-            dev_write,
+            Arc::clone(&device),
         );
         let tx = spawn_tx(
             udp.clone(),
             peer.clone(),
             vm_endpoint.clone(),
             &utun_name,
-            dev_read,
+            device,
         );
         let timer = spawn_timer(udp.clone(), peer.clone(), vm_endpoint.clone());
         let routes =
@@ -546,6 +548,58 @@ impl<D> Drop for OwnHalf<D> {
     }
 }
 
+trait PacketSource {
+    fn try_receive(&mut self, packet: &mut [u8]) -> std::io::Result<usize>;
+
+    fn receive(&mut self, packet: &mut [u8])
+        -> impl Future<Output = std::io::Result<usize>> + Send;
+}
+
+trait PacketSink {
+    fn send_packet(&mut self, packet: &[u8]) -> impl Future<Output = std::io::Result<()>> + Send;
+}
+
+impl PacketSource for Arc<tun::AsyncDevice> {
+    fn try_receive(&mut self, packet: &mut [u8]) -> std::io::Result<usize> {
+        tun::Device::recv(self, packet)
+    }
+
+    async fn receive(&mut self, packet: &mut [u8]) -> std::io::Result<usize> {
+        self.recv(packet).await
+    }
+}
+
+impl PacketSink for Arc<tun::AsyncDevice> {
+    async fn send_packet(&mut self, packet: &[u8]) -> std::io::Result<()> {
+        if self.send(packet).await? == packet.len() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("short utun packet write"))
+        }
+    }
+}
+
+const UTUN_READ_RETRY: Duration = Duration::from_millis(250);
+
+async fn read_tun_packet(
+    source: &mut impl PacketSource,
+    packet: &mut [u8],
+) -> std::io::Result<(usize, bool)> {
+    let mut retried = false;
+    loop {
+        match source.try_receive(packet) {
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+            result => return result.map(|size| (size, retried)),
+        }
+        // A packet can be queued in the utun socket while the read readiness
+        // wait is stalled. Check the nonblocking socket again if it stays quiet.
+        match tokio::time::timeout(UTUN_READ_RETRY, source.receive(packet)).await {
+            Ok(result) => return result.map(|size| (size, false)),
+            Err(_) => retried = true,
+        }
+    }
+}
+
 fn spawn_rx<W>(
     udp: Arc<UdpSocket>,
     peer: Arc<Mutex<Peer>>,
@@ -554,7 +608,7 @@ fn spawn_rx<W>(
     dev_write: W,
 ) -> JoinHandle<()>
 where
-    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    W: PacketSink + Send + 'static,
 {
     let mut dev_write = OwnHalf {
         utun: utun.to_string(),
@@ -611,7 +665,7 @@ where
                         if is_first {
                             authenticated = true;
                         }
-                        if let Err(err) = dev_write.half.write_all(pkt).await {
+                        if let Err(err) = dev_write.half.send_packet(pkt).await {
                             if !send_warned {
                                 warn!(%err, "netbridge rx pump failed to write utun; further failures muted");
                                 send_warned = true;
@@ -645,7 +699,7 @@ fn spawn_tx<R>(
     dev_read: R,
 ) -> JoinHandle<()>
 where
-    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    R: PacketSource + Send + 'static,
 {
     let mut dev_read = OwnHalf {
         utun: utun.to_string(),
@@ -655,14 +709,25 @@ where
         let mut pkt = vec![0u8; usize::from(u16::MAX)];
         let mut out = vec![0u8; usize::from(u16::MAX)];
         let mut send_warned = false;
+        let mut read_warned = false;
         loop {
-            let n = match dev_read.half.read(&mut pkt).await {
-                Ok(n) => n,
+            let (n, retried) = match read_tun_packet(&mut dev_read.half, &mut pkt).await {
+                Ok((0, _)) => {
+                    warn!(
+                        "netbridge tx pump reached end of utun; bridge will stop passing traffic"
+                    );
+                    return;
+                }
+                Ok(packet) => packet,
                 Err(err) => {
                     warn!(%err, "netbridge tx pump died; bridge will stop passing traffic");
                     return;
                 }
             };
+            if retried && !read_warned {
+                warn!("netbridge recovered a queued packet after a stalled utun read wait");
+                read_warned = true;
+            }
             let r = {
                 let mut p = peer.lock().await;
                 p.encapsulate(&pkt[..n], &mut out)
@@ -3297,37 +3362,31 @@ destination: 172.18.0.0
         }
     }
 
-    impl tokio::io::AsyncRead for Half {
-        fn poll_read(
-            self: std::pin::Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-            _: &mut tokio::io::ReadBuf<'_>,
-        ) -> std::task::Poll<std::io::Result<()>> {
-            self.used()
+    impl PacketSource for Half {
+        fn try_receive(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::WouldBlock.into())
+        }
+
+        async fn receive(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            std::future::poll_fn(|_| self.used()).await.map(|()| 0)
         }
     }
 
-    impl tokio::io::AsyncWrite for Half {
-        fn poll_write(
-            self: std::pin::Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-            bytes: &[u8],
-        ) -> std::task::Poll<std::io::Result<usize>> {
-            self.used().map_ok(|()| bytes.len())
+    impl PacketSink for Half {
+        async fn send_packet(&mut self, _: &[u8]) -> std::io::Result<()> {
+            std::future::poll_fn(|_| self.used()).await
         }
+    }
 
-        fn poll_flush(
-            self: std::pin::Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<std::io::Result<()>> {
-            std::task::Poll::Ready(Ok(()))
+    impl PacketSink for tokio::io::DuplexStream {
+        async fn send_packet(&mut self, packet: &[u8]) -> std::io::Result<()> {
+            self.write_all(packet).await
         }
+    }
 
-        fn poll_shutdown(
-            self: std::pin::Pin<&mut Self>,
-            _: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<std::io::Result<()>> {
-            std::task::Poll::Ready(Ok(()))
+    impl PacketSink for tokio::io::Sink {
+        async fn send_packet(&mut self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
         }
     }
 
@@ -3400,9 +3459,44 @@ destination: 172.18.0.0
         192, 168, 99, 1, b'e', b'c', b'h', b'o', b'!', b'!', b'!', b'!',
     ];
 
+    #[tokio::test(start_paused = true)]
+    async fn utun_read_retries_when_a_queued_packet_does_not_wake_it() {
+        struct MissedReadiness(bool);
+
+        impl PacketSource for MissedReadiness {
+            fn try_receive(&mut self, packet: &mut [u8]) -> std::io::Result<usize> {
+                if !std::mem::replace(&mut self.0, true) {
+                    return Err(std::io::ErrorKind::WouldBlock.into());
+                }
+                packet[..ECHO_FROM_THE_VM.len()].copy_from_slice(ECHO_FROM_THE_VM);
+                Ok(ECHO_FROM_THE_VM.len())
+            }
+
+            async fn receive(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                std::future::pending().await
+            }
+        }
+
+        let mut reader = MissedReadiness(false);
+        let mut packet = [0; 128];
+        let (size, retried) = tokio::time::timeout(
+            Duration::from_secs(1),
+            read_tun_packet(&mut reader, &mut packet),
+        )
+        .await
+        .expect("a queued packet drains without a readiness notification")
+        .unwrap();
+        assert!(retried);
+        assert_eq!(&packet[..size], ECHO_FROM_THE_VM);
+
+        let (size, retried) = read_tun_packet(&mut reader, &mut packet).await.unwrap();
+        assert!(!retried);
+        assert_eq!(&packet[..size], ECHO_FROM_THE_VM);
+    }
+
     async fn rx_pump_that_gets_a_packet<W>(utun: &str, device: W) -> JoinHandle<()>
     where
-        W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+        W: PacketSink + Send + 'static,
     {
         let (host, vm) = (Keypair::generate(), Keypair::generate());
         let udp = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
