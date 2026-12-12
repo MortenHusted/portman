@@ -65,9 +65,13 @@ pub(super) async fn serve(
     bridge: BridgeIfIndex,
 ) -> Result<()> {
     let resolver = Arc::new(SniResolver::new(cert_manager, registry.clone(), tls_store));
-    let mut server_config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_cert_resolver(resolver);
+    let mut server_config = ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("AWS-LC supports the default protocol versions")
+    .with_no_client_auth()
+    .with_cert_resolver(resolver);
     // ALPN advertise http/1.1 — our proxy path is HTTP/1.1 only for v0.
     server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
     let acceptor = TlsAcceptor::from(Arc::new(server_config));
