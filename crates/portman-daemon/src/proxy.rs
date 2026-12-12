@@ -1497,9 +1497,13 @@ mod tests {
         roots
             .add(CertificateDer::from_pem_slice(TEST_CERT_PEM.as_bytes()).unwrap())
             .unwrap();
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("AWS-LC supports the default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
         let mut stream = TlsConnector::from(Arc::new(config))
             .connect(
                 "upstream.test".try_into().unwrap(),

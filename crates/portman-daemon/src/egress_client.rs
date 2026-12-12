@@ -151,9 +151,13 @@ fn system_roots() -> RootCertStore {
 }
 
 fn build_client_config(roots: RootCertStore) -> ClientConfig {
-    let mut config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let mut config = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("AWS-LC supports the default protocol versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     // HTTP/1.1 only — the egress splice parses one head per connection.
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     config
