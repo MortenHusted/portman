@@ -16,7 +16,6 @@ install-path = "CARGO_HOME"
 # Whether to install an updater program
 install-updater = false
 # Publish the formula into the existing personal tap (Formula/portman*.rb).
-# NOTE: publishing only happens on a tagged release — do not tag until the
-# portman repo itself is public, or the formula will point at private assets.
+# Publishing only happens on a tagged release.
 tap = "MortenHusted/homebrew-tap"
 publish-jobs = ["homebrew"]
