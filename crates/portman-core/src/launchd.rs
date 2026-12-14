@@ -11,6 +11,9 @@ pub const DAEMON_PLIST_PATH: &str = "/Library/LaunchDaemons/dev.portman.daemon.p
 
 /// Render the daemon plist. The binary runs as root (default for
 /// `/Library/LaunchDaemons/`), KeepAlive so it respawns if it crashes.
+/// `ProcessType` is `Interactive` because launchd otherwise schedules the
+/// job, and every service the daemon spawns, below normal-priority work, so
+/// a busy host starves the packet pumps and the supervised services.
 /// Same signature as `systemd::daemon_unit` — one render call, no
 /// placeholder-finalize dance.
 pub fn daemon_plist(daemon_bin: &Path, log_dir: &Path, sudo_user: &str) -> String {
@@ -36,6 +39,8 @@ pub fn daemon_plist(daemon_bin: &Path, log_dir: &Path, sudo_user: &str) -> Strin
     <true/>
     <key>ThrottleInterval</key>
     <integer>5</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
     <key>StandardOutPath</key>
     <string>{log_dir}/daemon.log</string>
     <key>StandardErrorPath</key>
@@ -71,5 +76,16 @@ mod tests {
         assert!(plist.contains("/usr/local/bin"));
         assert!(plist.contains("/sbin"));
         assert!(plist.contains("<string>dev</string>"));
+    }
+
+    #[test]
+    fn daemon_plist_asks_launchd_for_normal_scheduling_priority() {
+        let plist = daemon_plist(
+            Path::new(crate::paths::INSTALLED_DAEMON_BIN),
+            Path::new("/Users/dev/Library/Logs/portman"),
+            "dev",
+        );
+
+        assert!(plist.contains("<key>ProcessType</key>\n    <string>Interactive</string>"));
     }
 }
