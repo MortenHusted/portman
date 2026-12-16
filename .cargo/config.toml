@@ -1,0 +1,3 @@
+# Machine-local Cargo settings, such as `[build] incremental = true` for one
+# worktree, go in the gitignored `config.local.toml` next to this file.
+include = [{ path = "config.local.toml", optional = true }]
